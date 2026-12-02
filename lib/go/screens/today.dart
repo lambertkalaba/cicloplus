@@ -187,7 +187,7 @@ class _Greeting extends StatelessWidget {
                       border: Border.all(color: Colors.white, width: 3),
                       boxShadow: [BoxShadow(color: C.pink.withOpacity(0.25), blurRadius: 10)],
                     ),
-                    child: const ClipOval(child: Avatar(size: 112)),
+                    child: const ClipOval(child: Avatar(size: 106)), // 112 - 2*3 de borde
                   )
                 // Tocar = saluda; mantener pulsado = editar (también en Configuración).
                 : LiveAvatar(id: av, size: 140, onEdit: () => showAvatarPicker(context)),
