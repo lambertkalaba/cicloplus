@@ -11,10 +11,33 @@ class ReviewAsk {
   static const _first = 'review_first_open';
   static const _last = 'review_last_ask';
   static const _count = 'review_ask_count';
+  static const _opens = 'review_opens';
+  static const _openAsked = 'review_open_asked';
+  static const _opensNeeded = 9;
 
   static Future<void> markOpen() async {
     final p = await SharedPreferences.getInstance();
     if (!p.containsKey(_first)) await p.setInt(_first, DateTime.now().millisecondsSinceEpoch);
+  }
+
+  /// Cuenta cada vez que se entra en la app. A la 9.a entrada pide la reseña
+  /// (una sola vez por este camino) con la ventanita oficial de Google/Apple.
+  static Future<void> onOpen() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      if (p.getBool(_openAsked) ?? false) return;
+      final opens = (p.getInt(_opens) ?? 0) + 1;
+      await p.setInt(_opens, opens);
+      if (opens < _opensNeeded) return;
+      final r = InAppReview.instance;
+      if (!await r.isAvailable()) return;
+      await p.setBool(_openAsked, true);
+      await p.setInt(_last, DateTime.now().millisecondsSinceEpoch);
+      await p.setInt(_count, (p.getInt(_count) ?? 0) + 1);
+      // Espera a que la persona ya este dentro de la app antes de preguntar.
+      await Future.delayed(const Duration(seconds: 30));
+      await r.requestReview();
+    } catch (_) {}
   }
 
   static Future<void> afterSave() async {
