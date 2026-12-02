@@ -183,11 +183,11 @@ class _Greeting extends StatelessWidget {
                     width: 112,
                     height: 112,
                     decoration: BoxDecoration(
-                      shape: BoxShape.circle,
+                      borderRadius: BorderRadius.circular(30),
                       border: Border.all(color: Colors.white, width: 3),
                       boxShadow: [BoxShadow(color: C.pink.withOpacity(0.25), blurRadius: 10)],
                     ),
-                    child: const ClipOval(child: Avatar(size: 106)), // 112 - 2*3 de borde
+                    child: ClipRRect(borderRadius: BorderRadius.circular(27), child: const Avatar(size: 106)), // cuadrado redondeado
                   )
                 // Tocar = saluda; mantener pulsado = editar (también en Configuración).
                 : LiveAvatar(id: av, size: 140, onEdit: () => showAvatarPicker(context)),

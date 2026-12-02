@@ -44,12 +44,12 @@ class MeScreen extends StatelessWidget {
                           width: 80,
                           height: 80,
                           decoration: BoxDecoration(
-                            shape: BoxShape.circle,
+                            borderRadius: BorderRadius.circular(22),
                             color: C.pinkSoft,
                             border: Border.all(color: Colors.white, width: 3),
                             boxShadow: [BoxShadow(color: C.pink.withOpacity(0.25), blurRadius: 10, offset: const Offset(0, 4))],
                           ),
-                          child: const ClipOval(child: Avatar(size: 74)), // 80 - 2*3 de borde: si no, la imagen se pasa del círculo
+                          child: ClipRRect(borderRadius: BorderRadius.circular(19), child: const Avatar(size: 74)), // cuadrado redondeado, sin recorte circular
                         ),
                         Positioned(
                           right: -4,

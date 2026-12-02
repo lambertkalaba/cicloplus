@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../data/store.dart';
+import '../services/review_ask.dart';
 import '../strings.dart';
 import '../cicloplus_host.dart';
 import '../widgets/avatar_maker.dart';
@@ -30,6 +31,7 @@ class ShellState extends State<Shell> {
   void initState() {
     super.initState();
     current = this;
+    ReviewAsk.onOpen();
   }
 
   @override
