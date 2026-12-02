@@ -49,7 +49,7 @@ class MeScreen extends StatelessWidget {
                             border: Border.all(color: Colors.white, width: 3),
                             boxShadow: [BoxShadow(color: C.pink.withOpacity(0.25), blurRadius: 10, offset: const Offset(0, 4))],
                           ),
-                          child: const ClipOval(child: Avatar(size: 80)),
+                          child: const ClipOval(child: Avatar(size: 74)), // 80 - 2*3 de borde: si no, la imagen se pasa del círculo
                         ),
                         Positioned(
                           right: -4,
