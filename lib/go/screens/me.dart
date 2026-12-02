@@ -41,15 +41,15 @@ class MeScreen extends StatelessWidget {
                       clipBehavior: Clip.none,
                       children: [
                         Container(
-                          width: 80,
-                          height: 80,
+                          width: 160,
+                          height: 160,
                           decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(22),
+                            borderRadius: BorderRadius.circular(44),
                             color: C.pinkSoft,
                             border: Border.all(color: Colors.white, width: 3),
                             boxShadow: [BoxShadow(color: C.pink.withOpacity(0.25), blurRadius: 10, offset: const Offset(0, 4))],
                           ),
-                          child: ClipRRect(borderRadius: BorderRadius.circular(19), child: const Avatar(size: 74)), // cuadrado redondeado, sin recorte circular
+                          child: ClipRRect(borderRadius: BorderRadius.circular(41), child: const Avatar(size: 154)), // cuadrado redondeado, sin recorte circular
                         ),
                         Positioned(
                           right: -4,

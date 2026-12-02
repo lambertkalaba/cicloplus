@@ -1428,16 +1428,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onPressed: () => Navigator.of(context).maybePop(),
               ),
               Container(
-                width: 54,
-                height: 54,
+                width: 108,
+                height: 108,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(32),
                   color: const Color(0xFFFFE3EC),
                   border: Border.all(color: Colors.white, width: 2.5),
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(13.5),
-                  child: const go_ui.Avatar(size: 49), // la misma imagen que en Yo (su foto o su retrato)
+                  borderRadius: BorderRadius.circular(29.5),
+                  child: const go_ui.Avatar(size: 103), // la misma imagen que en Yo (su foto o su retrato)
                 ),
               ),
               const SizedBox(width: 12),
