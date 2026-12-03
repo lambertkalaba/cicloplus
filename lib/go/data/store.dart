@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -607,6 +608,60 @@ class AppStore extends ChangeNotifier {
     await commit();
   }
 
+  Future<void> _saveEnded() async =>
+      (_prefs ?? await SharedPreferences.getInstance()).setStringList('periodEndedStarts', _endedStarts.toList());
+
+  /// Último día de la regla que empieza en [start].
+  int periodLengthOf(DateTime start) => _periodLengths[dateOnly(start)] ?? 1;
+
+  /// true si mover/cambiar el periodo que empezaba en [oldStart] a
+  /// [newStart] con [length] días chocaría con otro periodo registrado
+  /// (se juntarían en uno solo).
+  bool periodWouldOverlap(DateTime? oldStart, DateTime newStart, int length) {
+    final ns = dateOnly(newStart);
+    final ne = addDays(ns, length - 1);
+    final os = oldStart == null ? null : dateOnly(oldStart);
+    for (final st in _starts) {
+      if (os != null && st == os) continue;
+      final en = addDays(st, (_periodLengths[st] ?? 1) - 1);
+      // Con 2 días o menos de separación se considerarían el mismo periodo.
+      if (daysBetween(en, ns) <= 2 && daysBetween(ne, st) <= 2) return true;
+    }
+    return false;
+  }
+
+  /// Edita un periodo del historial: cambia el día de inicio y/o cuántos
+  /// días duró. Conserva la intensidad de cada día y el resto de lo
+  /// registrado (síntomas, notas…). Al guardar se recalcula todo: calendario,
+  /// predicciones, ovulación, estadísticas y lo que la app ha aprendido.
+  Future<void> editPeriod(DateTime oldStart, DateTime newStart, int length) async {
+    final today = dateOnly(DateTime.now());
+    final os = dateOnly(oldStart);
+    final ns = dateOnly(newStart);
+    final flows = <int>[];
+    var d = os;
+    while ((logs[dayKey(d)]?.flow ?? 0) > 0) {
+      final l = logs[dayKey(d)]!;
+      flows.add(l.flow);
+      l.flow = 0;
+      if (l.isEmpty) logs.remove(dayKey(d));
+      d = addDays(d, 1);
+    }
+    _endedStarts.remove(dayKey(os));
+    for (var i = 0; i < length; i++) {
+      final day = addDays(ns, i);
+      if (day.isAfter(today)) break;
+      final l = logFor(day);
+      l.flow = i < flows.length ? flows[i] : (i < 2 ? 3 : (i < length - 1 ? 2 : 1));
+      if (i == length - 1 && i >= flows.length && length > 1) l.flow = 1;
+      logs[dayKey(day)] = l;
+    }
+    // Si ya terminó, que no se vuelva a alargar sola.
+    if (addDays(ns, length - 1).isBefore(today)) _endedStarts.add(dayKey(ns));
+    await _saveEnded();
+    await commit();
+  }
+
   /// Quita el periodo que contiene [day].
   Future<void> removePeriodAround(DateTime day) async {
     var d = dateOnly(day);
@@ -622,10 +677,49 @@ class AppStore extends ChangeNotifier {
     await commit();
   }
 
-  Future<void> resetAll() async {
+  /// Claves que se conservan al borrar todos los datos: la sesión, el
+  /// idioma, el bloqueo con PIN/huella y las marcas internas de migración
+  /// (si se borraran, la app volvería a importar datos antiguos).
+  static bool _keepOnReset(String k) {
+    if (k == 'go_uid' || k == 'cloud_settings_restored_uid' || k == 'cicloplus_language') return true;
+    if (k.startsWith('go_upgrade') || k.startsWith('review_') || k.startsWith('flutter.')) return true;
+    return RegExp(r'(^|_)(pin|lock|biometric)(_|$)', caseSensitive: false).hasMatch(k);
+  }
+
+  /// "Borrar todos mis datos": borra de verdad TODO lo de la usuaria, en el
+  /// móvil y en la nube: días (regla, síntomas, notas, temperatura…),
+  /// ajustes, tests de ovulación, recordatorios, progreso de Michi, foto de
+  /// perfil y la copia de ajustes de la cuenta. Devuelve false si no se pudo
+  /// borrar la nube (sin conexión): lo del móvil se borra igualmente.
+  Future<bool> resetAll() async {
+    final p = _prefs ?? await SharedPreferences.getInstance();
+    _prefs = p;
+    var cloudOk = true;
+    // 1. Nube: todos los días de la cuenta (aunque aún no se hubieran leído).
+    final cloud = _cloud;
+    if (cloud != null) {
+      try {
+        await cloud.deleteAll();
+      } catch (_) {
+        cloudOk = false;
+      }
+    }
+    // 2. Fotos de perfil guardadas en el móvil.
+    if (docsPath.isNotEmpty) {
+      try {
+        for (final f in Directory(docsPath).listSync()) {
+          final n = f.path.split(Platform.pathSeparator).last;
+          if (f is File && (n.startsWith('perfil_') || n == photoName)) f.deleteSync();
+        }
+      } catch (_) {}
+    }
+    // 3. Todo lo guardado en el móvil (menos sesión, idioma y PIN).
+    for (final k in p.getKeys().toList()) {
+      if (!_keepOnReset(k)) await p.remove(k);
+    }
     logs.clear();
+    lhPositive = [];
     _endedStarts = {};
-    await (_prefs ?? await SharedPreferences.getInstance()).remove('periodEndedStarts');
     name = '';
     photoName = null;
     avatarId = '';
@@ -658,6 +752,15 @@ class AppStore extends ChangeNotifier {
     birthYear = 0;
     reminders = ReminderSettings();
     await commit();
+    // 4. La copia de ajustes de la cuenta se sustituye por la vacía.
+    if (cloud != null) {
+      try {
+        await SettingsSync.uploadNow();
+      } catch (_) {
+        cloudOk = false;
+      }
+    }
+    return cloudOk;
   }
 
   // ───────────────────────── Cálculos del ciclo ─────────────────────────
@@ -682,6 +785,7 @@ class AppStore extends ChangeNotifier {
     }
     _starts = starts;
     _periodLengths = lengths;
+    _recomputeLearning();
   }
 
   List<DateTime> get periodStarts => List.unmodifiable(_starts);
@@ -754,24 +858,177 @@ class AppStore extends ChangeNotifier {
     return _blend(defaultPeriod, p, outlierDays: 4);
   }
 
-  /// Aprende de la propia usuaria: usa sus últimos 6 valores, da más peso a
-  /// los más recientes (el cuerpo cambia) e ignora meses atípicos (enfermedad,
-  /// estrés, viaje) cuando hay datos suficientes para saberlo.
+  /// Aprende de la propia usuaria: usa hasta sus últimos 12 valores, da
+  /// mucho más peso a los recientes (el cuerpo cambia con la edad, el
+  /// estrés o un anticonceptivo) y descarta meses atípicos (enfermedad,
+  /// viaje, aborto…) con una tolerancia que se adapta a lo regular que es
+  /// ella: si siempre tiene ciclos de 28±1, un ciclo de 35 se ignora; si sus
+  /// ciclos varían mucho, se aceptan más.
   static int _learned(List<int> values, {required int outlierDays}) {
-    var recent = values.length > 6 ? values.sublist(values.length - 6) : values;
+    var recent = values.length > 12 ? values.sublist(values.length - 12) : List<int>.of(values);
     if (recent.length >= 4) {
       final sorted = [...recent]..sort();
       final median = sorted[sorted.length ~/ 2];
-      final clean = recent.where((v) => (v - median).abs() <= outlierDays).toList();
+      final dev = recent.map((v) => (v - median).abs()).toList()..sort();
+      final mad = dev[dev.length ~/ 2];
+      final tol = math.min(outlierDays, math.max(3, mad * 3));
+      final clean = recent.where((v) => (v - median).abs() <= tol).toList();
       if (clean.length >= 3) recent = clean;
     }
     var sum = 0.0, weights = 0.0;
     for (var i = 0; i < recent.length; i++) {
-      final w = (i + 1).toDouble(); // el más reciente pesa más
+      final age = recent.length - 1 - i; // 0 = el más reciente
+      final w = math.pow(0.82, age).toDouble();
       sum += recent[i] * w;
       weights += w;
     }
     return (sum / weights).round();
+  }
+
+  // ─────────────── Lo que la app aprende de su cuerpo ───────────────
+
+  /// Ovulación detectada por la temperatura basal en cada ciclo (regla de
+  /// "3 sobre 6": tres temperaturas seguidas por encima de las 6 anteriores,
+  /// la tercera al menos 0,2 °C más alta). Se calcula al cambiar los datos.
+  Map<DateTime, DateTime> _tempOv = {};
+  int? _lutealCache;
+  bool _lutealDone = false;
+
+  void _recomputeLearning() {
+    _tempOv = {};
+    final today = dateOnly(DateTime.now());
+    for (var i = 0; i < _starts.length; i++) {
+      final st = _starts[i];
+      final end = i + 1 < _starts.length ? _starts[i + 1] : addDays(today, 1);
+      final days = <DateTime>[];
+      final temps = <double>[];
+      for (var d = st; d.isBefore(end) && daysBetween(st, d) <= 60; d = addDays(d, 1)) {
+        final t = logs[dayKey(d)]?.extra['temp'];
+        if (t is num && t > 34 && t < 39) {
+          days.add(d);
+          temps.add(t.toDouble());
+        }
+      }
+      for (var k = 6; k + 2 < temps.length; k++) {
+        final base = temps.sublist(k - 6, k).reduce(math.max);
+        if (temps[k] > base && temps[k + 1] > base && temps[k + 2] >= base + 0.2) {
+          _tempOv[st] = addDays(days[k], -1);
+          break;
+        }
+      }
+    }
+    _lutealDone = false;
+  }
+
+  /// Test de LH positivo dentro del ciclo que empieza en [start] (y antes
+  /// de la regla siguiente, si la hay).
+  DateTime? _lhInCycle(DateTime start, DateTime? next) {
+    DateTime? best;
+    for (final t in lhPositive) {
+      if (t.isBefore(start)) continue;
+      if (next != null && !t.isBefore(next)) continue;
+      if (next == null && daysBetween(start, t) > 45) continue;
+      best = t;
+    }
+    return best == null ? null : addDays(best, 1);
+  }
+
+  /// Fase lútea aprendida (días entre la ovulación y la regla siguiente),
+  /// gracias a sus tests de ovulación o a su temperatura basal. La
+  /// mayoría de mujeres tienen entre 10 y 16 días y es muy constante en
+  /// cada una, por eso aprenderla mejora mucho la fecha de la ovulación.
+  List<int> get lutealLengths {
+    final out = <int>[];
+    for (var i = 0; i + 1 < _starts.length; i++) {
+      final st = _starts[i], next = _starts[i + 1];
+      final cyc = daysBetween(st, next);
+      if (cyc < 20 || cyc > 60) continue;
+      final ov = _lhInCycle(st, next) ?? _tempOv[st];
+      if (ov == null) continue;
+      final l = daysBetween(ov, next);
+      if (l >= 9 && l <= 17) out.add(l);
+    }
+    return out;
+  }
+
+  /// Fase lútea que usa la app: 14 días hasta que aprende la suya.
+  int get lutealLength {
+    if (!_lutealDone) {
+      final v = learnFromLogs ? lutealLengths : <int>[];
+      _lutealCache = v.isEmpty ? null : _blend(14, v, outlierDays: 3);
+      _lutealDone = true;
+    }
+    return _lutealCache ?? 14;
+  }
+
+  bool get lutealLearned => _lutealCache != null || (learnFromLogs && lutealLengths.isNotEmpty);
+
+  /// Desviación típica de sus últimos ciclos (en días), o null sin datos.
+  double? get cycleSpread {
+    final c = cycleLengths;
+    if (c.length < 2) return null;
+    final r = c.length > 12 ? c.sublist(c.length - 12) : c;
+    final mean = r.reduce((a, b) => a + b) / r.length;
+    var sq = 0.0;
+    for (final x in r) {
+      sq += (x - mean) * (x - mean);
+    }
+    return math.sqrt(sq / (r.length - 1));
+  }
+
+  /// Margen (± días) con el que suele acertar la próxima regla.
+  int get predictionMargin {
+    final sd = cycleSpread;
+    if (sd == null) return cycleLengths.isEmpty ? 4 : 3;
+    return sd.round().clamp(1, 7).toInt();
+  }
+
+  /// Precisión de las predicciones: 0 sin datos, 1 baja (aún aprendiendo o
+  /// ciclos muy variables), 2 media, 3 alta.
+  int get predictionConfidence {
+    if (!hasData) return 0;
+    if (manualCycle > 0 || !learnFromLogs) return 1;
+    final n = cycleLengths.length;
+    if (n < minLogsToLearn) return 1;
+    final sd = cycleSpread ?? 9;
+    if (n >= 4 && sd <= 2.0) return 3;
+    if (sd <= 4.0) return 2;
+    return 1;
+  }
+
+  /// Ciclos que faltan por registrar para la precisión alta (0 si ya está).
+  int get cyclesToHighConfidence {
+    final n = cycleLengths.length;
+    return n >= 4 ? 0 : 4 - n;
+  }
+
+  /// Síntomas que suele tener en los 5 días antes de la regla, aprendidos de
+  /// su historial (los que aparecen en al menos la mitad de sus ciclos).
+  List<String> get premenstrualSymptoms {
+    final counts = <String, int>{};
+    var cycles = 0;
+    for (var i = 1; i < _starts.length; i++) {
+      final st = _starts[i];
+      final seen = <String>{};
+      var any = false;
+      for (var d = 1; d <= 5; d++) {
+        final l = logs[dayKey(addDays(st, -d))];
+        if (l == null || l.flow > 0) continue;
+        any = true;
+        seen.addAll(l.symptoms);
+        if (l.pain > 0) seen.add('dolor');
+        if (l.mood > 0 && l.mood <= 2) seen.add('animo');
+      }
+      if (!any) continue;
+      cycles++;
+      for (final k in seen) {
+        counts[k] = (counts[k] ?? 0) + 1;
+      }
+    }
+    if (cycles < 2) return [];
+    final need = math.max(2, (cycles / 2).ceil());
+    final out = counts.entries.where((e) => e.value >= need).toList()..sort((a, b) => b.value.compareTo(a.value));
+    return out.take(3).map((e) => e.key).toList();
   }
 
   /// null si aún no hay datos suficientes para saberlo.
@@ -836,6 +1093,7 @@ class AppStore extends ChangeNotifier {
         lhPositive.sort();
       }
     } catch (_) {}
+    _lutealDone = false;
     notifyListeners();
   }
 
@@ -853,12 +1111,12 @@ class AppStore extends ChangeNotifier {
 
   /// Día de ovulación del ciclo que empieza en [start]: el del test de LH
   /// si lo hay, si no ciclo medio − 14.
-  DateTime ovulationFor(DateTime start) => lhOvulationFor(start) ?? addDays(start, ovulationOffset);
+  DateTime ovulationFor(DateTime start) => lhOvulationFor(start) ?? _tempOv[dateOnly(start)] ?? addDays(start, ovulationOffset);
 
-  /// Días desde el inicio de la regla hasta la ovulación estimada: ciclo − 14
-  /// (fase lútea típica), pero nunca dentro de la regla en ciclos muy cortos.
+  /// Días desde el inicio de la regla hasta la ovulación estimada: ciclo −
+  /// fase lútea (14 días, o la suya cuando la app la ha aprendido), pero nunca dentro de la regla en ciclos muy cortos.
   int get ovulationOffset {
-    final o = avgCycle - 14;
+    final o = avgCycle - lutealLength;
     final minO = avgPeriod + 1;
     final maxO = avgCycle - 3;
     if (maxO <= minO) return math.max(o, 0);

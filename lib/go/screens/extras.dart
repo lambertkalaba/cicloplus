@@ -10,7 +10,9 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../services/legal_links.dart';
 import '../../services/locale_controller.dart';
 
+import '../cicloplus_host.dart' show CicloData;
 import '../data/store.dart';
+import '../services/notifications.dart';
 import '../go_root.dart';
 import '../strings.dart';
 import '../widgets/cycle_plus.dart' show CycleExtraSettings;
@@ -177,6 +179,75 @@ class PeriodCycleScreen extends StatelessWidget {
     if (context.mounted) toast(context, tr('Periodo añadido', 'Period added'));
   }
 
+  Future<void> _editPeriod(BuildContext context, DateTime start) async {
+    final s = AppStore.instance;
+    final today = dateOnly(DateTime.now());
+    var newStart = start;
+    var len = s.periodLengthOf(start);
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) {
+          final overlap = s.periodWouldOverlap(start, newStart, len);
+          final end = addDays(newStart, len - 1);
+          return AlertDialog(
+            title: Text(tr('Editar periodo', 'Edit period')),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(tr('Empezó el', 'Started on'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 6),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.calendar_month_rounded),
+                  label: Text(L.dateLong(newStart)),
+                  onPressed: () async {
+                    final d = await showCicloDatePicker(
+                      context: ctx,
+                      initialDate: newStart,
+                      firstDate: DateTime(today.year - 3),
+                      lastDate: today,
+                      helpText: tr('¿Qué día empezó?', 'When did it start?'),
+                    );
+                    if (d != null) setD(() => newStart = dateOnly(d));
+                  },
+                ),
+                const SizedBox(height: 14),
+                Row(children: [
+                  Expanded(child: Text(tr('Días que duró', 'Days it lasted'), style: const TextStyle(fontWeight: FontWeight.w700))),
+                  Stepper2(value: len, min: 1, max: 15, suffix: ' d', onChanged: (v) => setD(() => len = v)),
+                ]),
+                const SizedBox(height: 8),
+                Text(
+                  end.isAfter(today)
+                      ? tr('Sigue en curso.', 'Still ongoing.')
+                      : '${tr('Terminó el', 'Ended on')} ${L.dateLong(end)}',
+                  style: _b,
+                ),
+                if (overlap)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      tr('Estas fechas se juntan con otro periodo. Cambia el día o la duración, o quita el otro periodo.',
+                          'These dates run into another period. Change the day or the length, or remove the other period.'),
+                      style: TextStyle(fontSize: 12.5, color: C.pinkDark, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Cancelar', 'Cancel'))),
+              FilledButton(onPressed: overlap ? null : () => Navigator.pop(ctx, true), child: Text(tr('Guardar', 'Save'))),
+            ],
+          );
+        },
+      ),
+    );
+    if (saved != true) return;
+    await s.editPeriod(start, newStart, len);
+    if (context.mounted) toast(context, tr('Periodo actualizado ✨ Predicciones recalculadas', 'Period updated ✨ Predictions recalculated'));
+  }
+
   @override
   Widget build(BuildContext context) {
     return SubPage(
@@ -242,8 +313,8 @@ class PeriodCycleScreen extends StatelessWidget {
                 children: [
                   Text(tr('Mis duraciones habituales', 'My usual lengths'), style: _h),
                   const SizedBox(height: 4),
-                  Text(tr('La app aprende de ti: con cada ciclo que registras se fía más de tus registros y menos de este ajuste (del todo a partir de 3).',
-                      'The app learns from you: with each cycle you log it trusts your logs more and this setting less (fully from 3).'), style: _b),
+                  Text(tr('Es solo el punto de partida. Con cada periodo que registras, CicloPlus se fía más de tu historial real y menos de estos números (del todo a partir de 3 ciclos).',
+                      'This is just the starting point. With every period you log, CicloPlus trusts your real history more and these numbers less (fully from 3 cycles).'), style: _b),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     dense: true,
@@ -298,9 +369,17 @@ class PeriodCycleScreen extends StatelessWidget {
                   ),
                 ],
               )),
+              _LearnedBox(s),
+              Padding(
+                padding: const EdgeInsets.only(left: 4, bottom: 2),
+                child: Text(tr('Historial de periodos', 'Period history'), style: _h),
+              ),
               Padding(
                 padding: const EdgeInsets.only(left: 4, bottom: 8),
-                child: Text(tr('Historial de periodos', 'Period history'), style: _h),
+                child: Text(
+                    tr('Toca un periodo para corregir el día en que empezó o cuántos días duró. Todo (calendario, predicciones y lo aprendido) se actualiza al momento.',
+                        'Tap a period to fix the day it started or how many days it lasted. Everything (calendar, predictions and what was learned) updates instantly.'),
+                    style: _b),
               ),
               if (starts.isEmpty)
                 _box(Text(tr('Todavía no hay periodos registrados.', 'No periods logged yet.'), style: _b)),
@@ -309,7 +388,10 @@ class PeriodCycleScreen extends StatelessWidget {
                   final i = all.indexOf(st);
                   final len = lengths[i];
                   final cyc = i + 1 < all.length ? daysBetween(st, all[i + 1]) : null;
-                  return Container(
+                  return GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _editPeriod(context, st),
+                    child: Container(
                     margin: const EdgeInsets.only(bottom: 8),
                     padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
                     decoration: card(radius: 16),
@@ -331,6 +413,12 @@ class PeriodCycleScreen extends StatelessWidget {
                           ),
                         ),
                         IconButton(
+                          tooltip: tr('Editar', 'Edit'),
+                          icon: Icon(Icons.edit_rounded, color: C.pink),
+                          onPressed: () => _editPeriod(context, st),
+                        ),
+                        IconButton(
+                          tooltip: tr('Quitar', 'Remove'),
                           icon: const Icon(Icons.delete_outline_rounded, color: C.muted),
                           onPressed: () async {
                             final ok = await showDialog<bool>(
@@ -348,6 +436,7 @@ class PeriodCycleScreen extends StatelessWidget {
                         ),
                       ],
                     ),
+                  ),
                   );
                 }),
               if (starts.length > _historyShown.value)
@@ -365,6 +454,101 @@ class PeriodCycleScreen extends StatelessWidget {
         },
       ),
     );
+  }
+}
+
+/// "Lo que CicloPlus ha aprendido de ti": resumen de lo que la app sabe de
+/// su cuerpo a partir de su historial y con qué precisión predice.
+class _LearnedBox extends StatelessWidget {
+  const _LearnedBox(this.s);
+  final AppStore s;
+
+  Widget _row(String emoji, String label, String value, {String? hint}) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(width: 28, child: Text(emoji, style: const TextStyle(fontSize: 17))),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, style: const TextStyle(fontSize: 13, color: C.muted, fontWeight: FontWeight.w700)),
+                  Text(value, style: const TextStyle(fontSize: 14.5, color: C.text, fontWeight: FontWeight.w800)),
+                  if (hint != null) Text(hint, style: const TextStyle(fontSize: 12, color: C.muted, fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    if (s.pregnant) return const SizedBox.shrink();
+    final n = s.cycleLengths.length;
+    final conf = s.predictionConfidence;
+    final confText = [
+      tr('Sin datos todavía', 'No data yet'),
+      tr('Baja (aprendiendo)', 'Low (learning)'),
+      tr('Media', 'Medium'),
+      tr('Alta', 'High'),
+    ][conf];
+    final confColor = [C.muted, const Color(0xFFE08A1E), const Color(0xFF3B82F6), const Color(0xFF2FB45A)][conf];
+    final next = s.nextPeriod;
+    final m = s.predictionMargin;
+    final pms = s.premenstrualSymptoms;
+    final reg = s.isRegular;
+    return _box(Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          Expanded(child: Text(tr('Lo que CicloPlus ha aprendido de ti', 'What CicloPlus has learned about you'), style: _h)),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(color: confColor.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(20)),
+            child: Text(confText, style: TextStyle(fontSize: 11.5, color: confColor, fontWeight: FontWeight.w800)),
+          ),
+        ]),
+        const SizedBox(height: 4),
+        Text(
+          !s.hasData
+              ? tr('Registra tu periodo y la app empezará a conocer tu ciclo.', 'Log your period and the app will start learning your cycle.')
+              : s.cyclesToHighConfidence > 0 && s.learnFromLogs
+                  ? tr('Cuantos más periodos registres, mejor te conoce. Faltan {} para la máxima precisión.',
+                          'The more periods you log, the better it knows you. {} more for top accuracy.')
+                      .replaceFirst('{}', '${s.cyclesToHighConfidence}')
+                  : tr('Calculado con tu propio historial: da más peso a tus últimos meses e ignora los meses raros.',
+                      'Calculated from your own history: recent months weigh more and unusual months are ignored.'),
+          style: _b,
+        ),
+        const SizedBox(height: 6),
+        if (s.hasData) ...[
+          _row('🔄', tr('Tu ciclo', 'Your cycle'), '${s.avgCycle} ${daysWord(s.avgCycle)}',
+              hint: n > 0 ? tr('Aprendido de {} ciclos', 'Learned from {} cycles').replaceFirst('{}', '$n') : null),
+          _row('🩸', tr('Tu regla', 'Your period'), '${s.avgPeriod} ${daysWord(s.avgPeriod)}'),
+          if (reg != null)
+            _row('📏', tr('Regularidad', 'Regularity'),
+                reg ? tr('Regular', 'Regular') : tr('Irregular', 'Irregular'),
+                hint: s.variability == null ? null : tr('Tus ciclos varían ±{} días', 'Your cycles vary ±{} days').replaceFirst('{}', '${s.variability}')),
+          _row('🥚', tr('Ovulación', 'Ovulation'),
+              tr('Sobre el día {} del ciclo', 'Around cycle day {}').replaceFirst('{}', '${s.ovulationOffset + 1}'),
+              hint: s.lutealLearned
+                  ? tr('Ajustada con tus tests de ovulación / temperatura (fase lútea de {} días)', 'Adjusted with your ovulation tests / temperature ({}-day luteal phase)')
+                      .replaceFirst('{}', '${s.lutealLength}')
+                  : tr('Registra tests de ovulación o tu temperatura basal para afinarla', 'Log ovulation tests or basal temperature to refine it')),
+          if (next != null)
+            _row('📅', tr('Próxima regla', 'Next period'), L.dateLong(next),
+                hint: tr('Lo más probable entre el {a} y el {b}', 'Most likely between {a} and {b}')
+                    .replaceFirst('{a}', L.dateShort(addDays(next, -m)))
+                    .replaceFirst('{b}', L.dateShort(addDays(next, m)))),
+          if (pms.isNotEmpty)
+            _row('💭', tr('Antes de la regla sueles tener', 'Before your period you usually have'),
+                pms.map(symptomName).join(', '),
+                hint: tr('Aprendido de los días que registras', 'Learned from the days you log')),
+        ],
+      ],
+    ));
   }
 }
 
@@ -1316,8 +1500,9 @@ class SettingsScreen extends StatelessWidget {
                     context: context,
                     builder: (ctx) => AlertDialog(
                       title: Text(tr('¿Borrar todo?', 'Delete everything?')),
-                      content: Text(tr('Se borrarán todos tus registros y ajustes. No se puede deshacer.',
-                          'All your logs and settings will be deleted. This cannot be undone.')),
+                      content: Text(tr(
+                          'Se borrará TODO, en este móvil y en tu cuenta: periodos, síntomas, notas, temperaturas, tests de ovulación, recordatorios, foto, progreso de Michi y ajustes. Tu cuenta sigue abierta. No se puede deshacer.',
+                          'EVERYTHING will be deleted, on this phone and in your account: periods, symptoms, notes, temperatures, ovulation tests, reminders, photo, Michi progress and settings. Your account stays open. This cannot be undone.')),
                       actions: [
                         TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Cancelar', 'Cancel'))),
                         FilledButton(
@@ -1329,8 +1514,20 @@ class SettingsScreen extends StatelessWidget {
                     ),
                   );
                   if (ok == true) {
-                    await s.resetAll();
-                    if (context.mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+                    final nav = Navigator.of(context);
+                    final messenger = ScaffoldMessenger.maybeOf(context);
+                    await Notifier.instance.cancelAll();
+                    final cloudOk = await s.resetAll();
+                    try {
+                      await CicloData.instance.load();
+                    } catch (_) {}
+                    nav.popUntil((r) => r.isFirst);
+                    messenger?.showSnackBar(SnackBar(
+                      content: Text(cloudOk
+                          ? tr('Se han borrado todos tus datos.', 'All your data has been deleted.')
+                          : tr('Borrado en este móvil. No hay conexión para borrar tu cuenta en la nube: vuelve a intentarlo con internet.',
+                              'Deleted on this phone. No connection to delete your cloud data: try again when online.')),
+                    ));
                   }
                 },
               ),

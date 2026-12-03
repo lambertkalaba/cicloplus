@@ -88,6 +88,26 @@ class CloudBridge {
     await batch.commit();
   }
 
+  /// Borra TODOS los días de la cuenta en la nube (para "Borrar todos mis
+  /// datos"). Lee lo que hay en el servidor y lo elimina en lotes, aunque el
+  /// móvil aún no hubiera terminado de cargar la nube.
+  Future<void> deleteAll() async {
+    final snap = await _days.get(const GetOptions(source: Source.server)).timeout(const Duration(seconds: 30));
+    var batch = _db.batch();
+    var n = 0;
+    for (final d in snap.docs) {
+      batch.delete(d.reference);
+      n++;
+      if (n % 400 == 0) {
+        await batch.commit();
+        batch = _db.batch();
+      }
+    }
+    if (n % 400 != 0) await batch.commit();
+    raw.clear();
+    loaded = true;
+  }
+
   /// Guarda solo los días que han cambiado.
   Future<void> sync(Map<String, DayLog> logs) async {
     if (!loaded) return; // se sube en cuanto termine de leer la nube

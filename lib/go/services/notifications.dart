@@ -96,6 +96,14 @@ class Notifier {
     }
   }
 
+  /// Quita TODOS los avisos programados de la app (al borrar todos los datos).
+  Future<void> cancelAll() async {
+    try {
+      await _plugin.cancelAll();
+    } catch (_) {}
+    _scheduled.clear();
+  }
+
   Future<void> cancelOnce(int id) async {
     try {
       await _plugin.cancel(id);
